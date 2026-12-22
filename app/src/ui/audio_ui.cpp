@@ -403,6 +403,20 @@ bool deviceCombo(const char* label, std::string& id, const std::vector<DeviceInf
     return changed;
 }
 
+#ifdef DSPTB_HAS_ASIO
+// Shown when FlexASIO is the driver in use: its default DirectSound backend can stall at small buffers.
+void drawFlexAsioTip(const std::string& id, const std::vector<DeviceInfo>& devices) {
+    for (const auto& d : devices) {
+        if ((id.empty() ? !d.isDefault : d.id != id) || d.name.find("FlexASIO") == std::string::npos)
+            continue;
+        ImGui::TextWrapped("%s",
+                           "FlexASIO tip: if audio crackles or drops out, raise the buffer to 1024 frames, or "
+                           "add the line backend = \"Windows WASAPI\" to FlexASIO.toml in your user folder.");
+        return;
+    }
+}
+#endif
+
 // The GPU runtime (docs/GPU_RUNTIME.md section 6.5). Device and sync mode are saved in the settings and apply
 // after a restart, because the CUDA context is created once per process.
 void drawGpuSection(ShellContext& ctx) {
@@ -549,6 +563,7 @@ void drawAudioSettingsWindow(ShellContext& ctx) {
                 ImGui::SetTooltip("Opens the FlexASIO download page in your browser. It is a separate,\n"
                                   "MIT-licensed ASIO driver that sits on WASAPI and lets you pick the input\n"
                                   "and output devices. Install it, then press Refresh devices.");
+            drawFlexAsioTip(cfg.outputDeviceId, ctx.devices);
         } else
 #endif
         {
