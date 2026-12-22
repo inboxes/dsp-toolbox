@@ -4,6 +4,7 @@
 #include "backend.hpp"
 #include "chain.hpp"
 #include "chain_processor.hpp"
+#include "levels.hpp"
 #include "noise_gate.hpp"
 #include "null_backend.hpp"
 
@@ -131,6 +132,9 @@ public:
     bool muted() const { return mute_.load(std::memory_order_relaxed); }
 
     // ---- meters and statistics ----
+    // Levels for the meters, each the loudest since the previous call. Input is measured before the gate.
+    LevelReading takeInputLevels() noexcept { return inputLevels_.take(); }
+    LevelReading takeOutputLevels() noexcept { return outputLevels_.take(); }
     float peakLeft() const { return peakL_.load(std::memory_order_relaxed); } // linear, decaying
     float peakRight() const { return peakR_.load(std::memory_order_relaxed); }
     bool clipLatched() const { return clip_.load(std::memory_order_relaxed); }
@@ -160,7 +164,6 @@ private:
 
     void processChunk(const float* in, float* out, uint32_t n) noexcept;
     void pushEvent(EngineEventType type, uint32_t value = 0, uint64_t extra = 0) noexcept;
-    void pushTap(TapRing& tap, const float* l, const float* r, uint32_t n) noexcept;
     void prepareState();
 
     EngineOptions options_;
@@ -196,6 +199,8 @@ private:
     std::atomic<float> peakL_{0.0f};
     std::atomic<float> peakR_{0.0f};
     std::atomic<bool> clip_{false};
+    LevelAccumulator inputLevels_;
+    LevelAccumulator outputLevels_;
     std::atomic<float> dspLoad_{0.0f};
     std::atomic<uint64_t> underruns_{0};
     std::atomic<uint64_t> nonFinite_{0};

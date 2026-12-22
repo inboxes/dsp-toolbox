@@ -36,8 +36,18 @@ struct AudioConfig {
     std::string outputDeviceId;  // empty = default
     uint32_t sampleRate = 48000; // shared mode follows the device's mix rate instead
     uint32_t bufferFrames = 256;
-    bool capture = false; // open the input side too (duplex): needed for the Mic source
+    bool capture = false;        // open the input side too (duplex): needed for the Mic source
+    std::string inputDeviceName; // finds the device again when Windows gives it a new id
+    std::string outputDeviceName;
 };
+
+enum class DeviceMatch { Unchanged, FoundByName, Missing };
+
+// Checks a saved device against the current list. An id that is gone is replaced by the device with the saved
+// name; with no such device nothing changes, so opening fails and says so. `name` is kept up to date with
+// `id`.
+DeviceMatch resolveSavedDevice(const std::vector<DeviceInfo>& devices, bool input, std::string& id,
+                               std::string& name);
 
 // Implemented by the engine. Called on the backend's audio thread with interleaved stereo float32.
 // `in` is null when the stream has no capture side. `frames` may vary from call to call.

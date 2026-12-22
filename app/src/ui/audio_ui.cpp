@@ -44,15 +44,6 @@ void togglePlay(ShellContext& ctx) {
         e.play();
 }
 
-void switchSource(ShellContext& ctx, SourceKind kind) {
-    std::string err;
-    if (!ctx.audio->setSource(kind, err))
-        notify(ctx, NoticeLevel::Error,
-               kind == SourceKind::Mic ? "Could not open the microphone: " + err : err);
-    if (kind == SourceKind::Mic)
-        ctx.audio->engine().setMonitorMic(false); // monitoring is off by default
-}
-
 // ---- icon buttons -----------------------------------------------------------------------------------------
 // Standard Unicode symbols from Segoe UI Symbol (merged into the UI font). If the glyph is missing in the
 // font, the button falls back to its text label, so nothing ever shows as a blank box. Every icon button has
@@ -64,10 +55,6 @@ struct Icon {
     const char* fallback;
 };
 
-constexpr Icon kPlay{"\u25B6", 0x25B6, "Play"};
-constexpr Icon kPause{"\u23F8", 0x23F8, "Pause"};
-constexpr Icon kStop{"\u23F9", 0x23F9, "Stop"};
-constexpr Icon kLoop{"\U0001F501", 0x1F501, "Loop"};
 constexpr Icon kOpen{"\U0001F4C2", 0x1F4C2, "Open"};
 constexpr Icon kMuteOff{"\U0001F50A", 0x1F50A, "Mute"};
 constexpr Icon kMuteOn{"\U0001F507", 0x1F507, "Muted"};
@@ -229,11 +216,22 @@ void drawMeterBar(float db, ImVec2 size, float floorDb = -60.0f, float markerDb 
 
 } // namespace
 
+void switchSource(ShellContext& ctx, SourceKind kind) {
+    std::string err;
+    if (!ctx.audio->setSource(kind, err))
+        notify(ctx, NoticeLevel::Error,
+               kind == SourceKind::Mic ? "Could not open the microphone: " + err : err);
+    if (kind == SourceKind::Mic)
+        ctx.audio->engine().setMonitorMic(false); // monitoring is off by default
+}
+
 void applyAudioSettingsFromConfig(ShellContext& ctx) {
     const AudioConfig& c = ctx.audio->config();
     ctx.settings->audio.backend = backendName(c.backend);
     ctx.settings->audio.inputDeviceId = c.inputDeviceId;
     ctx.settings->audio.outputDeviceId = c.outputDeviceId;
+    ctx.settings->audio.inputDeviceName = c.inputDeviceName;
+    ctx.settings->audio.outputDeviceName = c.outputDeviceName;
     ctx.settings->audio.sampleRate = static_cast<int>(c.sampleRate);
     ctx.settings->audio.bufferFrames = static_cast<int>(c.bufferFrames);
 }
@@ -251,6 +249,8 @@ void drawTransportPanel(ShellContext& ctx) {
     const bool isMic = a.source() == SourceKind::Mic;
 
     // -- source and file/mic specific controls --
+    const bool recording = ctx.session && ctx.session->recorder().active();
+    ImGui::BeginDisabled(recording);
     ImGui::TextUnformatted("Source");
     ImGui::SameLine();
     if (ImGui::RadioButton("File", !isMic) && isMic)
@@ -258,6 +258,7 @@ void drawTransportPanel(ShellContext& ctx) {
     ImGui::SameLine();
     if (ImGui::RadioButton("Mic", isMic) && !isMic)
         switchSource(ctx, SourceKind::Mic);
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (isMic) {
         ImGui::TextDisabled(e.captureActive() ? "Live input" : "Input not available");
@@ -279,22 +280,7 @@ void drawTransportPanel(ShellContext& ctx) {
 
     const bool fileMode = !isMic;
     if (fileMode) {
-        // -- transport buttons --
-        ImGui::BeginDisabled(!e.hasFile());
-        if (iconButton("play", e.playing() ? kPause : kPlay, e.playing() ? "Pause (Space)" : "Play (Space)"))
-            togglePlay(ctx);
-        ImGui::SameLine();
-        if (iconButton("stop", kStop, "Stop and return to the start (or the loop start)"))
-            e.stopTransport();
-        ImGui::SameLine();
-        const bool loop = a.loopEnabled();
-        if (iconButton("loop", kLoop,
-                       loop ? "Loop is on: drag the handles on the waveform to set the region"
-                            : "Loop the whole file or a region",
-                       loop))
-            a.setLoopSeconds(!loop, a.loopStartSeconds(), a.loopEndSeconds());
-        ImGui::EndDisabled();
-        ImGui::SameLine();
+        // -- position --
         if (e.hasFile()) {
             const double shown = ctx.waveformDrag == 1 ? ctx.scrubSeconds : a.positionSeconds();
             ImGui::Text("%s / %s", formatTime(shown).c_str(), formatTime(a.durationSeconds()).c_str());
@@ -376,24 +362,6 @@ void drawTransportPanel(ShellContext& ctx) {
         ImGui::TextColored(ImVec4(0.95f, 0.40f, 0.40f, 1.0f), "MUTED");
     else
         ImGui::TextDisabled("sound on");
-    ImGui::SameLine();
-    if (e.clipLatched()) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.20f, 0.20f, 1.0f));
-        if (ImGui::SmallButton("CLIP"))
-            e.clearClip();
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("The output hit 0 dBFS. Click to clear.");
-    } else {
-        ImGui::TextDisabled("clip");
-    }
-    ImGui::SameLine();
-    const float barW = std::max(40.0f * s, ImGui::GetContentRegionAvail().x - 6.0f * s);
-    ImGui::BeginGroup();
-    drawMeterBar(toDb(e.peakLeft()), ImVec2(barW, 5.0f * s));
-    drawMeterBar(toDb(e.peakRight()), ImVec2(barW, 5.0f * s));
-    ImGui::EndGroup();
-
     ImGui::End();
 }
 
@@ -461,7 +429,8 @@ void drawGpuSection(ShellContext& ctx) {
                 current = d.name;
         if (ImGui::BeginCombo("GPU device", current.c_str())) {
             for (const GpuDevice& d : devices) {
-                const std::string label = d.name + "  (cc " + std::to_string(d.ccMajor) + "." + std::to_string(d.ccMinor) + ")";
+                const std::string label =
+                    d.name + "  (cc " + std::to_string(d.ccMajor) + "." + std::to_string(d.ccMinor) + ")";
                 if (ImGui::Selectable(label.c_str(), d.index == set.gpu.device))
                     set.gpu.device = d.index;
             }
@@ -469,7 +438,8 @@ void drawGpuSection(ShellContext& ctx) {
         }
         for (const GpuDevice& d : devices)
             if (d.index == st.selectedDevice)
-                ImGui::TextDisabled("VRAM: %.1f GB total, %.1f GB free", static_cast<double>(d.vramTotal) / 1073741824.0,
+                ImGui::TextDisabled("VRAM: %.1f GB total, %.1f GB free",
+                                    static_cast<double>(d.vramTotal) / 1073741824.0,
                                     static_cast<double>(d.vramFree) / 1073741824.0);
         ImGui::TextDisabled("Driver CUDA %d.%d, runtime CUDA %d.%d, cuDNN %d.%d", st.driverCuda / 1000,
                             st.driverCuda % 1000 / 10, st.runtimeCuda / 1000, st.runtimeCuda % 1000 / 10,
@@ -482,11 +452,13 @@ void drawGpuSection(ShellContext& ctx) {
             if (ImGui::Selectable("Blocking (recommended)", blocking))
                 set.gpu.sync = "blocking";
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("The CPU sleeps while the GPU works. Costs nothing measurable and frees a CPU core.");
+                ImGui::SetTooltip(
+                    "The CPU sleeps while the GPU works. Costs nothing measurable and frees a CPU core.");
             if (ImGui::Selectable("Spin", !blocking))
                 set.gpu.sync = "spin";
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("The CPU busy-waits. Wakes up a little sooner but keeps a core at 100 %% while a GPU module runs.");
+                ImGui::SetTooltip("The CPU busy-waits. Wakes up a little sooner but keeps a core at 100 %% "
+                                  "while a GPU module runs.");
             ImGui::EndCombo();
         }
         const bool pending = st.ok() && ((set.gpu.sync == "spin") != (st.syncMode == DSPTB_GPU_SYNC_SPIN) ||

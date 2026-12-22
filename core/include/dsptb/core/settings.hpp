@@ -25,6 +25,8 @@ struct Settings {
         std::string outputDeviceId;
         int sampleRate = 48000;
         int bufferFrames = 256;
+        std::string inputDeviceName;
+        std::string outputDeviceName;
     };
 
     // GPU runtime (docs/GPU_RUNTIME.md section 6.3). Changes apply after a restart.
@@ -44,7 +46,8 @@ struct Settings {
     std::vector<std::string> recentSessions;
     std::vector<std::string> recentAudioFiles;
     std::string recordFolder;               // where recordings go (UTF-8); empty = <data dir>/recordings
-    std::string recordTap = "post";         // "pre" (input) or "post" (output)
+    std::string recordTap = "pre";          // "pre" (input, as recorded) or "post" (after the effects)
+    int recordChannels = 2;                 // 1 or 2
     std::string layoutIni;                  // ImGui dock layout (SaveIniSettingsToMemory string)
     std::map<std::string, bool> panelsOpen; // panel name -> visible; missing means "open"
 

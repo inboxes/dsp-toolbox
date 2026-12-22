@@ -37,6 +37,15 @@ target_compile_definitions(miniaudio_headers INTERFACE MA_ENABLE_ONLY_SPECIFIC_B
 # miniaudio's implementation: its own library so our strict warning flags do not apply to third-party code.
 add_library(dsptb_miniaudio_impl STATIC core/src/miniaudio_impl.cpp)
 target_link_libraries(dsptb_miniaudio_impl PUBLIC miniaudio_headers)
+# soxr ships no CMake config either.
+find_path(SOXR_INCLUDE_DIR "soxr.h" REQUIRED)
+find_library(SOXR_LIBRARY NAMES soxr REQUIRED)
+# Code copied from Audacity (GPL-2.0-or-later, third_party/LICENSES/Audacity-NOTICE.txt): its own library, so our
+# warning flags do not apply to it. Host only, never part of the SDK.
+add_library(dsptb_audacity STATIC third_party/audacity/Resample.cpp third_party/audacity/Dither.cpp)
+target_include_directories(dsptb_audacity SYSTEM PUBLIC third_party/audacity PRIVATE "${SOXR_INCLUDE_DIR}")
+target_link_libraries(dsptb_audacity PUBLIC "${SOXR_LIBRARY}")
+target_compile_features(dsptb_audacity PUBLIC cxx_std_20)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(miniz CONFIG REQUIRED)
@@ -113,7 +122,7 @@ if(DSPTB_ENABLE_ASIO)
   target_compile_definitions(dsptb_core PUBLIC DSPTB_HAS_ASIO=1)
 endif()
 target_link_libraries(dsptb_core PUBLIC dsptb_sdk dsptb_branding spdlog::spdlog nlohmann_json::nlohmann_json
-  PRIVATE dsptb_warnings dsptb_miniaudio_impl miniaudio_headers miniz::miniz shell32 ole32 psapi)
+  PRIVATE dsptb_warnings dsptb_audacity dsptb_miniaudio_impl miniaudio_headers miniz::miniz shell32 ole32 psapi)
 
 # --- App ---
 add_executable(DSPToolbox WIN32
@@ -125,6 +134,7 @@ add_executable(DSPToolbox WIN32
   app/src/ui/theme.cpp
   app/src/ui/shell.cpp
   app/src/ui/audio_ui.cpp
+  app/src/ui/toolbar.cpp
   app/src/ui/file_dialog.cpp
   app/src/ui/canvas_impl.cpp
   app/src/ui/module_ui.cpp
@@ -139,12 +149,12 @@ if(DSPTB_ENABLE_ASIO)
   add_custom_command(TARGET DSPToolbox POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_SOURCE_DIR}/docs/images/asio-compatible.png" "$<TARGET_FILE_DIR:DSPToolbox>/assets/asio-compatible.png")
 endif()
-target_link_libraries(DSPToolbox PRIVATE dsptb_core imgui::imgui d3d11 dxgi d3dcompiler dwmapi
+target_link_libraries(DSPToolbox PRIVATE dsptb_core dsptb_audacity imgui::imgui d3d11 dxgi d3dcompiler dwmapi
   windowscodecs shell32 ole32 uuid
   dsptb_warnings)
 
 # --- CLI ---
-add_executable(dsptb-cli cli/src/main.cpp cli/src/cmd_basic.cpp cli/src/cmd_bench.cpp cli/src/cmd_probe.cpp cli/src/cmd_latency.cpp cli/src/cmd_module.cpp cli/src/cmd_gpu.cpp)
+add_executable(dsptb-cli cli/src/main.cpp cli/src/cmd_basic.cpp cli/src/cmd_bench.cpp cli/src/cmd_probe.cpp cli/src/cmd_capture.cpp cli/src/cmd_latency.cpp cli/src/cmd_module.cpp cli/src/cmd_gpu.cpp)
 target_link_libraries(dsptb-cli PRIVATE dsptb_core CLI11::CLI11 dsptb_warnings)
 
 # --- Modules ---

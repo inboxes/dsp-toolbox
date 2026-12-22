@@ -145,6 +145,20 @@ void notificationTrampoline(const ma_device_notification* n) {
 } // namespace
 
 bool MiniaudioBackend::open(const AudioConfig& config, IAudioCallback* callback, std::string& error) {
+    const bool exclusive = config.backend == BackendKind::WasapiExclusive;
+    // Exclusive mode with a microphone runs two devices on two clocks: see DuplexBridge.
+    if (!openDevices(config, callback, exclusive && config.capture, error))
+        return false;
+    // In shared mode miniaudio would convert a microphone running at another rate with a low-order linear
+    // resampler. Join the two devices through the bridge instead, which converts properly.
+    if (!impl_->split && config.capture &&
+        impl_->device.capture.internalSampleRate != impl_->device.sampleRate)
+        return openDevices(config, callback, true, error);
+    return true;
+}
+
+bool MiniaudioBackend::openDevices(const AudioConfig& config, IAudioCallback* callback, bool split,
+                                   std::string& error) {
     close();
     if (!callback) {
         error = "no callback";
@@ -155,8 +169,7 @@ bool MiniaudioBackend::open(const AudioConfig& config, IAudioCallback* callback,
     impl_->contextInit = true;
 
     const bool exclusive = config.backend == BackendKind::WasapiExclusive;
-    // Exclusive mode with a microphone runs two devices on two clocks: see DuplexBridge.
-    impl_->split = exclusive && config.capture;
+    impl_->split = split;
     ma_device_config dc = ma_device_config_init(
         impl_->split ? ma_device_type_playback
                      : (config.capture ? ma_device_type_duplex : ma_device_type_playback));
@@ -203,7 +216,7 @@ bool MiniaudioBackend::open(const AudioConfig& config, IAudioCallback* callback,
     if (impl_->split) {
         ma_device_config cc = ma_device_config_init(ma_device_type_capture);
         cc.capture = dc.capture;
-        cc.sampleRate = dc.sampleRate;
+        cc.sampleRate = exclusive ? dc.sampleRate : 0; // shared mode: the microphone's own rate
         cc.periodSizeInFrames = dc.periodSizeInFrames;
         cc.periods = dc.periods;
         cc.performanceProfile = dc.performanceProfile;
@@ -214,8 +227,7 @@ bool MiniaudioBackend::open(const AudioConfig& config, IAudioCallback* callback,
         cc.pUserData = callback;
         const ma_result cr = ma_device_init(&impl_->context, &cc, &impl_->captureDevice);
         if (cr != MA_SUCCESS) {
-            error = std::string("The microphone could not be opened in WASAPI exclusive mode: ") +
-                    ma_result_description(cr);
+            error = std::string("The microphone could not be opened: ") + ma_result_description(cr);
             close();
             return false;
         }
@@ -241,22 +253,19 @@ bool MiniaudioBackend::open(const AudioConfig& config, IAudioCallback* callback,
     uint64_t latency = static_cast<uint64_t>(period) * periods;
     if (impl_->split) {
         const ma_device& cap = impl_->captureDevice;
-        if (cap.sampleRate != impl_->device.sampleRate) {
-            error = "the microphone and the output device could not agree on a sample rate in exclusive mode";
-            close();
-            return false;
-        }
         latency +=
             static_cast<uint64_t>(cap.capture.internalPeriodSizeInFrames) * cap.capture.internalPeriods;
-        // Devices that deliver in bursts stall for a few capture periods; start with a cushion for that and let the
-        // bridge shrink it if the hardware turns out to be smooth.
-        const double capPeriodMs = 1000.0 * cap.capture.internalPeriodSizeInFrames / static_cast<double>(sampleRate_);
-        impl_->bridge.prepare(8192, cap.capture.internalPeriodSizeInFrames, period, sampleRate_, std::max(10.0, 4.5 * capPeriodMs));
+        // Devices that deliver in bursts stall for a few capture periods; start with a cushion for that and
+        // let the bridge shrink it if the hardware turns out to be smooth.
+        const double capPeriodMs =
+            1000.0 * cap.capture.internalPeriodSizeInFrames / static_cast<double>(cap.sampleRate);
+        impl_->bridge.prepare(8192, cap.capture.internalPeriodSizeInFrames, period, sampleRate_,
+                              std::max(10.0, 4.5 * capPeriodMs), 48, cap.sampleRate);
         impl_->pullScratch.assign(4096 * 2, 0.0f);
         gStream.bridge = &impl_->bridge;
         gStream.scratch = impl_->pullScratch.data();
         gStream.scratchFrames = 4096;
-        latency += impl_->bridge.targetFrames();
+        latency += impl_->bridge.targetFrames() + SincInterpolator::kTaps / 2;
         baseLatencyFrames_ = static_cast<uint32_t>(latency - impl_->bridge.targetFrames());
     } else if (config.capture) {
         latency += static_cast<uint64_t>(impl_->device.capture.internalPeriodSizeInFrames) *

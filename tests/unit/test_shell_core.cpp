@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <dsptb/core/backend.hpp>
 #include <dsptb/core/logging.hpp>
 #include <dsptb/core/notifications.hpp>
 #include <dsptb/core/paths.hpp>
@@ -11,6 +12,22 @@
 #include <fstream>
 
 namespace fs = std::filesystem;
+
+TEST_CASE("a saved device is found by name when its id changes") {
+    using dsptb::DeviceMatch;
+    const std::vector<dsptb::DeviceInfo> devices = {{"new-mic", "Webcam", false, true},
+                                                    {"spk", "Speakers", true, false}};
+    std::string id = "old-mic", name = "Webcam";
+    CHECK(dsptb::resolveSavedDevice(devices, true, id, name) == DeviceMatch::FoundByName);
+    CHECK(id == "new-mic");
+    id = "gone";
+    name = "Speakers"; // an output with that name must not be taken as a microphone
+    CHECK(dsptb::resolveSavedDevice(devices, true, id, name) == DeviceMatch::Missing);
+    CHECK(id == "gone");
+    id = "spk";
+    CHECK(dsptb::resolveSavedDevice(devices, false, id, name) == DeviceMatch::Unchanged);
+    CHECK(name == "Speakers");
+}
 
 TEST_CASE("settings round-trip through JSON") {
     dsptb::Settings a;

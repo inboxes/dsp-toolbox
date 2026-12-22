@@ -42,7 +42,7 @@ Recorder::~Recorder() {
 }
 
 bool Recorder::start(SessionModel& model, uint32_t sampleRate, dsptb_tap tap,
-                     const std::filesystem::path& folder, std::string& error) {
+                     const std::filesystem::path& folder, std::string& error, uint32_t channels) {
     if (active()) {
         error = "a recording is already running";
         return false;
@@ -60,7 +60,10 @@ bool Recorder::start(SessionModel& model, uint32_t sampleRate, dsptb_tap tap,
         name.insert(name.size() - 4, "_" + std::to_string(n));
         path_ = folder / name;
     }
-    ma_encoder_config cfg = ma_encoder_config_init(ma_encoding_format_wav, ma_format_f32, 2, sampleRate);
+    channels_ = channels == 1 ? 1 : 2;
+    paused_.store(false);
+    ma_encoder_config cfg =
+        ma_encoder_config_init(ma_encoding_format_wav, ma_format_f32, channels_, sampleRate);
     if (ma_encoder_init_file_w(path_.c_str(), &cfg, &impl_->encoder) != MA_SUCCESS) {
         error = "cannot create " + toUtf8(path_);
         return false;
@@ -72,6 +75,7 @@ bool Recorder::start(SessionModel& model, uint32_t sampleRate, dsptb_tap tap,
     failure_.clear();
     quit_.store(false);
     ring_ = std::make_shared<TapRing>(static_cast<size_t>(kRingSeconds * sampleRate));
+    ring_->fillsGaps = true;
     active_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { writerLoop(); });
     model.setRecordTap(ring_, tap);
@@ -88,6 +92,11 @@ void Recorder::writerLoop() {
                 return;
             ma_uint64 wrote = 0;
             const ma_uint64 frames = floats / 2;
+            if (paused_.load(std::memory_order_acquire))
+                continue;
+            if (channels_ == 1)
+                for (size_t i = 0; i < static_cast<size_t>(frames); ++i)
+                    buf[i] = 0.5f * (buf[2 * i] + buf[2 * i + 1]);
             if (ma_encoder_write_pcm_frames(&impl_->encoder, buf.data(), frames, &wrote) != MA_SUCCESS ||
                 wrote != frames) {
                 failure_ = "writing the recording failed (disk full?)";

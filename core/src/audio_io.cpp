@@ -1,6 +1,8 @@
 #include "dsptb/core/audio_io.hpp"
 #include "dsptb/core/paths.hpp"
 
+#include <Dither.h>
+#include <Resample.h>
 #include <miniaudio.h>
 
 #include <algorithm>
@@ -114,21 +116,6 @@ bool readPcm(const std::filesystem::path& file, PcmAudio& out, std::string& erro
     return true;
 }
 
-namespace {
-
-// Small deterministic PRNG for the dither, so identical input gives identical output files.
-struct Rng {
-    uint32_t s = 0x1234567u;
-    float uniform() { // [0,1)
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        return static_cast<float>(s >> 8) * (1.0f / 16777216.0f);
-    }
-};
-
-} // namespace
-
 bool writeWav(const std::filesystem::path& file, const PcmAudio& audio, WavFormat format, std::string& error,
               bool dither) {
     if (audio.channels == 0 || audio.sampleRate == 0) {
@@ -161,17 +148,16 @@ bool writeWav(const std::filesystem::path& file, const PcmAudio& audio, WavForma
         // Convert in chunks to the integer format, then hand to the encoder.
         constexpr size_t kChunkSamples = 8192 - (8192 % 8); // multiple of any channel count up to 8
         std::vector<uint8_t> bytes;
-        Rng rng;
+        std::vector<Dither> dithers(audio.channels); // noise shaping carries over from chunk to chunk
         for (size_t pos = 0; pos < total && ok;) {
             const size_t n = std::min(kChunkSamples - (kChunkSamples % audio.channels), total - pos);
             bytes.resize(n * (format == WavFormat::S24 ? 3 : 2));
             for (size_t i = 0; i < n; ++i) {
                 const float v = peakNormalise(audio.samples[pos + i]);
                 if (format == WavFormat::S16) {
-                    float scaled = v * 32767.0f;
-                    if (dither)
-                        scaled += rng.uniform() - rng.uniform(); // TPDF, +-1 LSB
-                    const int s = static_cast<int>(std::lround(std::clamp(scaled, -32768.0f, 32767.0f)));
+                    const int s =
+                        dither ? dithers[(pos + i) % audio.channels].ShapedToInt16(v)
+                               : static_cast<int>(std::lround(std::clamp(v * 32767.0f, -32768.0f, 32767.0f)));
                     const auto u = static_cast<uint16_t>(static_cast<int16_t>(s));
                     bytes[i * 2] = static_cast<uint8_t>(u & 0xff);
                     bytes[i * 2 + 1] = static_cast<uint8_t>(u >> 8);
@@ -211,29 +197,65 @@ AudioBuffer pcmToStereo(const PcmAudio& pcm) {
     return out;
 }
 
+namespace {
+
+// Converts one channel with Audacity's resampler. False if cancelled or soxr could not start.
+bool resampleChannel(std::vector<float>& channel, uint32_t from, uint32_t to,
+                     const std::atomic<bool>* cancel) {
+    const double factor = static_cast<double>(to) / from;
+    Resample resampler(factor, factor);
+    if (!resampler.Valid())
+        return false;
+    std::vector<float> out;
+    out.reserve(static_cast<size_t>(static_cast<double>(channel.size()) * factor) + 16);
+    constexpr size_t kChunk = 8192;
+    std::vector<float> block(kChunk);
+    size_t used = 0;
+    for (;;) {
+        if (cancel && cancel->load(std::memory_order_relaxed))
+            return false;
+        const size_t n = std::min(kChunk, channel.size() - used);
+        const bool last = used + n == channel.size();
+        const auto [consumed, made] =
+            resampler.Process(factor, channel.data() + used, n, last, block.data(), block.size());
+        used += consumed;
+        out.insert(out.end(), block.begin(), block.begin() + made);
+        if (last && used == channel.size() && made == 0)
+            break;
+    }
+    channel = std::move(out);
+    return true;
+}
+
+} // namespace
+
 bool decodeToStereo(const std::filesystem::path& file, uint32_t targetRate, AudioBuffer& out,
                     std::string& error, std::atomic<float>* progress, const std::atomic<bool>* cancel) {
-    // Probe the channel count first: <= 2 channels let miniaudio do channel conversion and resampling in one
-    // pass; more channels are decoded natively (resampled) and downmixed here with our own coefficients.
+    // Decode at the file's own rate: miniaudio's converter is a low-order linear one. Probe the channel count
+    // first: <= 2 channels let miniaudio do the channel conversion; more are downmixed here with our own
+    // coefficients.
     ma_uint32 nativeChannels = 0;
+    uint32_t nativeRate = 0;
     {
         Decoder probe;
         if (!openDecoder(probe, file, 0, 0, error))
             return false;
         nativeChannels = probe.dec.outputChannels;
+        nativeRate = probe.dec.outputSampleRate;
         if (targetRate == 0)
-            targetRate = probe.dec.outputSampleRate;
+            targetRate = nativeRate;
     }
     const ma_uint32 decodeChannels = nativeChannels <= 2 ? 2 : nativeChannels;
 
     Decoder d;
-    if (!openDecoder(d, file, decodeChannels, targetRate, error))
+    if (!openDecoder(d, file, decodeChannels, 0, error))
         return false;
     ma_uint64 expected = 0;
     ma_decoder_get_length_in_pcm_frames(&d.dec, &expected);
 
     out = AudioBuffer{};
-    out.sampleRate = targetRate;
+    out.sampleRate = nativeRate;
+    const float decodeShare = targetRate == nativeRate ? 1.0f : 0.5f; // of the progress bar
     if (expected > 0) {
         out.ch[0].reserve(static_cast<size_t>(expected));
         out.ch[1].reserve(static_cast<size_t>(expected));
@@ -260,17 +282,29 @@ bool decodeToStereo(const std::filesystem::path& file, uint32_t targetRate, Audi
             out.ch[1].push_back(rr);
         }
         if (progress && expected > 0)
-            progress->store(std::min(1.0f, static_cast<float>(out.frames()) / static_cast<float>(expected)),
-                            std::memory_order_relaxed);
+            progress->store(
+                decodeShare * std::min(1.0f, static_cast<float>(out.frames()) / static_cast<float>(expected)),
+                std::memory_order_relaxed);
         if (r != MA_SUCCESS || got < kChunk)
             break;
     }
-    if (progress)
-        progress->store(1.0f, std::memory_order_relaxed);
     if (out.frames() == 0) {
         error = "the file contains no audio";
         return false;
     }
+    if (targetRate != nativeRate) {
+        for (std::vector<float>& channel : out.ch) {
+            if (!resampleChannel(channel, nativeRate, targetRate, cancel)) {
+                error = cancel && cancel->load() ? "cancelled" : "cannot convert the sample rate";
+                return false;
+            }
+            if (progress)
+                progress->store(progress->load() + 0.25f, std::memory_order_relaxed);
+        }
+        out.sampleRate = targetRate;
+    }
+    if (progress)
+        progress->store(1.0f, std::memory_order_relaxed);
     return true;
 }
 

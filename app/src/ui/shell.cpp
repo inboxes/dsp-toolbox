@@ -478,6 +478,7 @@ void drawShell(ShellContext& ctx) {
     advanceUndock(ctx);
     drawMenus(ctx);
     drawStatusBar(ctx);
+    drawToolbar(ctx);
 
     ImGui::DockSpaceOverViewport(kDockSpaceId, ImGui::GetMainViewport(),
                                  ImGuiDockNodeFlags_PassthruCentralNode);

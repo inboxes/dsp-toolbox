@@ -547,11 +547,11 @@ void SessionController::drawExportDialog() {
 void SessionController::startRecording(dsptb_tap tap) {
     const Engine& e = ctx_.audio->engine();
     std::string err;
-    if (!recorder_.start(*ctx_.model, e.isRunning() ? e.sampleRate() : 0, tap, recordFolder(), err)) {
+    if (!recorder_.start(*ctx_.model, e.isRunning() ? e.sampleRate() : 0, tap, recordFolder(), err,
+                         static_cast<uint32_t>(ctx_.settings->recordChannels))) {
         notice(NoticeLevel::Error, "Cannot record: " + err);
         return;
     }
-    ctx_.settings->recordTap = tap == DSPTB_TAP_PRE ? "pre" : "post";
 }
 
 void SessionController::stopRecording() {

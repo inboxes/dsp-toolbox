@@ -547,3 +547,42 @@ TEST_CASE("recorder: a second start while recording is refused; stop is idempote
     rec.stop(r.model);
     CHECK_FALSE(rec.active());
 }
+
+TEST_CASE("recorder: mono, and a pause leaves its time out of the file") {
+    Rig r;
+    r.audio.openFile(makeWav(tempDir() / "rec_src3.wav", 6.0));
+    r.waitForLoad();
+    r.audio.engine().play();
+
+    Recorder rec;
+    std::string err;
+    REQUIRE(rec.start(r.model, 48000, DSPTB_TAP_PRE, tempDir() / "rec_mono", err, 1));
+    pumpWithWriter(r, rec, 1.0);
+    for (int i = 0; i < 1000 && rec.framesWritten() < 48000; ++i) // a pause drops what is still queued
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    rec.setPaused(true);
+    r.audio.engine().nullBackend()->pump(48000, 256);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the writer throws it away
+    const uint64_t atPause = rec.framesWritten();
+    rec.setPaused(false);
+    r.audio.engine().nullBackend()->pump(24000, 256);
+    const fs::path file = rec.stop(r.model);
+
+    PcmAudio pcm;
+    REQUIRE(readPcm(file, pcm, err));
+    CHECK(pcm.channels == 1);
+    CHECK(std::llabs(static_cast<long long>(atPause) - 48000) <= 256);
+    CHECK(std::llabs(static_cast<long long>(pcm.frames()) - 72000) <= 512);
+}
+
+TEST_CASE("recorder: stopping while paused returns") {
+    Rig r;
+    Recorder rec;
+    std::string err;
+    REQUIRE(rec.start(r.model, 48000, DSPTB_TAP_POST, tempDir() / "rec_paused", err));
+    rec.setPaused(true);
+    r.audio.engine().nullBackend()->pump(4800, 256);
+    rec.stop(r.model);
+    CHECK_FALSE(rec.active());
+    CHECK(rec.framesWritten() == 0);
+}

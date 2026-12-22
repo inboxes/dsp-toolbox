@@ -38,7 +38,9 @@ std::string Settings::toJsonString() const {
                   {"inputDeviceId", audio.inputDeviceId},
                   {"outputDeviceId", audio.outputDeviceId},
                   {"sampleRate", audio.sampleRate},
-                  {"bufferFrames", audio.bufferFrames}};
+                  {"bufferFrames", audio.bufferFrames},
+                  {"inputDeviceName", audio.inputDeviceName},
+                  {"outputDeviceName", audio.outputDeviceName}};
     j["gpu"] = {{"runtimeDir", gpu.runtimeDir}, {"device", gpu.device}, {"sync", gpu.sync}};
     j["micMonitorWarningShown"] = micMonitorWarningShown;
     j["micGateEnabled"] = micGateEnabled;
@@ -46,7 +48,8 @@ std::string Settings::toJsonString() const {
     j["recentSessions"] = recentSessions;
     j["recentAudioFiles"] = recentAudioFiles;
     j["recordFolder"] = recordFolder;
-    j["recordTap"] = recordTap;
+    j["toolbarRecordTap"] = recordTap;
+    j["recordChannels"] = recordChannels;
     j["layoutIni"] = layoutIni;
     j["panelsOpen"] = panelsOpen;
     return j.dump(2);
@@ -71,6 +74,8 @@ bool Settings::fromJsonString(const std::string& text) {
         s.audio.backend = it->value("backend", s.audio.backend);
         s.audio.inputDeviceId = it->value("inputDeviceId", std::string{});
         s.audio.outputDeviceId = it->value("outputDeviceId", std::string{});
+        s.audio.inputDeviceName = it->value("inputDeviceName", std::string{});
+        s.audio.outputDeviceName = it->value("outputDeviceName", std::string{});
         s.audio.sampleRate = it->value("sampleRate", s.audio.sampleRate);
         s.audio.bufferFrames = it->value("bufferFrames", s.audio.bufferFrames);
     }
@@ -93,7 +98,8 @@ bool Settings::fromJsonString(const std::string& text) {
     readList("recentSessions", s.recentSessions);
     readList("recentAudioFiles", s.recentAudioFiles);
     s.recordFolder = j.value("recordFolder", std::string{});
-    s.recordTap = j.value("recordTap", std::string("post")) == "pre" ? "pre" : "post";
+    s.recordTap = j.value("toolbarRecordTap", std::string("pre")) == "post" ? "post" : "pre";
+    s.recordChannels = j.value("recordChannels", 2) == 1 ? 1 : 2;
     s.layoutIni = j.value("layoutIni", std::string{});
     if (auto it = j.find("panelsOpen"); it != j.end() && it->is_object())
         for (auto e = it->begin(); e != it->end(); ++e)
