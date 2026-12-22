@@ -52,6 +52,7 @@ Add-Text ''
 Add-Text 'This build uses the Steinberg ASIO SDK under its GPLv3 option. The SDK headers it was built from are in the source zip attached to each release.'
 Add-Text ''
 if ($AsioSdkDir) { Add-File 'Steinberg ASIO SDK licence' (Join-Path $AsioSdkDir 'LICENSE.txt') }
+Add-File 'Code copied from Audacity' (Join-Path $root 'third_party\LICENSES\Audacity-NOTICE.txt')
 Add-Text '## Microsoft Visual C++ runtime'
 Add-Text ''
 Add-Text 'The VC++ runtime DLLs next to the executable are Microsoft redistributable files, covered by the Visual Studio licence terms.'

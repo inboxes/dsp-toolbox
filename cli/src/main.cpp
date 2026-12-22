@@ -30,6 +30,7 @@ int main(int argc, char** argv) {
     dsptb::cli::addCompareCommand(app, exitCode);
     dsptb::cli::addBenchCommand(app, exitCode);
     dsptb::cli::addProbeCommand(app, exitCode);
+    dsptb::cli::addCaptureCommand(app, exitCode);
     dsptb::cli::addLatencyCommand(app, exitCode);
     dsptb::cli::addValidateCommand(app, exitCode);
     dsptb::cli::addRenderCommand(app, exitCode);

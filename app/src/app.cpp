@@ -155,7 +155,9 @@ void printUsage() {
         "    --session <file>          session to load first\n"
         "  --null-audio                force the null audio backend (no audio backend yet; accepted)\n"
         "  --ui-scale <100|125|150|200>  override the UI scale (test modes)\n"
-        "  --test-action reset|undock:<Panel>|notice:<text>|tone|play|mouse:X:Y|loop:A:B|seek:S|source:mic  test "
+        "  --test-action "
+        "reset|undock:<Panel>|notice:<text>|tone|play|mouse:X:Y|loop:A:B|seek:S|source:mic|toolbar:<name>  "
+        "test "
         "modes: trigger a UI action at frame 20 "
         "(repeatable)\n"
         "  --use-settings              test modes: read (never write) the user's settings.json\n"
@@ -451,6 +453,8 @@ int run(HINSTANCE instance, const Options& opt) {
             if (known) {
                 cfg.inputDeviceId = settings.audio.inputDeviceId;
                 cfg.outputDeviceId = settings.audio.outputDeviceId;
+                cfg.inputDeviceName = settings.audio.inputDeviceName;
+                cfg.outputDeviceName = settings.audio.outputDeviceName;
             }
             const uint32_t rates[] = {44100, 48000, 88200, 96000};
             const uint32_t buffers[] = {64, 128, 256, 512, 1024, 2048};
@@ -609,6 +613,8 @@ int run(HINSTANCE instance, const Options& opt) {
             } else if (action == "source:mic") {
                 std::string err;
                 audio->setSource(dsptb::SourceKind::Mic, err);
+            } else if (action.rfind("toolbar:", 0) == 0) {
+                ui::toolbarAction(shell, action.substr(8));
             } else if (action == "gate") {
                 audio->engine().setMicGate(true, -50.0f);
             } else if (action == "audio-settings" || action == "settings:gpu") {

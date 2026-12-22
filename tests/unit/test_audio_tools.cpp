@@ -1,7 +1,10 @@
 #include <doctest/doctest.h>
 
+#include <MeterBallistics.h>
 #include <dsptb/core/analysis.hpp>
 #include <dsptb/core/audio_io.hpp>
+#include <dsptb/core/chain.hpp>
+#include <dsptb/core/levels.hpp>
 #include <dsptb/core/signal_gen.hpp>
 
 #include <cmath>
@@ -147,7 +150,8 @@ TEST_CASE("wav round trip: f32 exact, s24 and s16 within one LSB, dither is dete
     REQUIRE(readPcm(d2, db, err));
     CHECK(da.samples == db.samples);
     CHECK(da.samples != back.samples); // dither actually changed something
-    CHECK(compareAudio(src, da).maxAbsDiff < 4.0 / 32768.0);
+    // Noise shaping moves the dither up in frequency, so single samples may be off by several steps.
+    CHECK(compareAudio(src, da).maxAbsDiff < 12.0 / 32768.0);
 
     WavFormat f;
     CHECK(parseWavFormat("s24", f));
@@ -187,6 +191,47 @@ TEST_CASE("decode: mono is duplicated, rate is converted, missing file reports a
     AudioBuffer none;
     CHECK_FALSE(decodeToStereo(tempFile("does_not_exist.wav"), 0, none, err));
     CHECK_FALSE(err.empty());
+}
+
+TEST_CASE("decode: 44.1 to 48 kHz keeps the level up to 20 kHz and adds nothing audible") {
+    for (const double freq : {1000.0, 10000.0, 15000.0, 18000.0, 20000.0}) {
+        CAPTURE(freq);
+        GenParams p;
+        p.sampleRate = 44100;
+        p.seconds = 1.0;
+        p.dbfs = -6.0;
+        p.freq = freq;
+        std::string err;
+        const fs::path f = tempFile("tone44.wav");
+        REQUIRE(writeWav(f, generateSignal(p), WavFormat::F32, err));
+        AudioBuffer out;
+        REQUIRE(decodeToStereo(f, 48000, out, err));
+        REQUIRE(out.frames() == 48000);
+
+        // Least-squares fit of a sine at that frequency, away from the ends; what is left over is error.
+        constexpr size_t kBegin = 4800, kEnd = 43200;
+        const double w = 2.0 * 3.14159265358979323846 * freq / 48000.0;
+        double ss = 0, cc = 0, sc = 0, ys = 0, yc = 0;
+        for (size_t i = kBegin; i < kEnd; ++i) {
+            const double s = std::sin(w * i), c = std::cos(w * i), y = out.ch[0][i];
+            ss += s * s;
+            cc += c * c;
+            sc += s * c;
+            ys += y * s;
+            yc += y * c;
+        }
+        const double det = ss * cc - sc * sc;
+        const double a = (ys * cc - yc * sc) / det, b = (yc * ss - ys * sc) / det;
+        double residual = 0;
+        for (size_t i = kBegin; i < kEnd; ++i) {
+            const double r = out.ch[0][i] - a * std::sin(w * i) - b * std::cos(w * i);
+            residual += r * r;
+        }
+        const double level = 20.0 * std::log10(std::hypot(a, b));
+        const double error = 10.0 * std::log10(residual / (kEnd - kBegin) + 1e-30);
+        CHECK(std::fabs(level - (-6.0)) < 0.1);
+        CHECK(error < -90.0);
+    }
 }
 
 TEST_CASE("downmix: 5.1 puts the centre at -3 dB in both ears and drops the LFE") {
@@ -237,4 +282,67 @@ TEST_CASE("overview: min/max per column of the mono mix") {
     CHECK(o.framesPerColumn == 100);
     CHECK(o.maximum[0] == 0.25f);
     CHECK(o.minimum[9] == -0.5f);
+}
+
+TEST_CASE("record ring: dropped frames come back as silence, so later audio stays in time") {
+    TapRing ring(100);
+    ring.fillsGaps = true;
+    const size_t room = ring.ring.freeSpace() / 2;
+    std::vector<float> ones(room, 1.0f), lost(10, 0.5f), after(10, 0.25f);
+    ring.push(ones.data(), ones.data(), static_cast<uint32_t>(room)); // full
+    ring.push(lost.data(), lost.data(), 10);                          // dropped
+    CHECK(ring.droppedFrames.load() == 10);
+    std::vector<float> read(room * 2);
+    CHECK(ring.ring.read(read.data(), read.size()) == room * 2);
+    ring.push(after.data(), after.data(), 10);
+    std::vector<float> next(40);
+    REQUIRE(ring.ring.read(next.data(), next.size()) == 40);
+    CHECK(next[0] == 0.0f);
+    CHECK(next[19] == 0.0f);
+    CHECK(next[20] == 0.25f);
+}
+
+TEST_CASE("16-bit dither: repeatable, and resolves a signal below one step") {
+    PcmAudio quiet;
+    quiet.channels = 1;
+    quiet.sampleRate = 48000;
+    quiet.samples.assign(48000, 0.3f / 32768.0f);
+    std::string err;
+    const fs::path a = tempFile("dither_a.wav"), b = tempFile("dither_b.wav");
+    REQUIRE(writeWav(a, quiet, WavFormat::S16, err, true));
+    REQUIRE(writeWav(b, quiet, WavFormat::S16, err, true));
+    PcmAudio ra, rb;
+    REQUIRE(readPcm(a, ra, err));
+    REQUIRE(readPcm(b, rb, err));
+    CHECK(ra.samples == rb.samples);
+    double mean = 0.0;
+    for (float v : ra.samples)
+        mean += v;
+    CHECK(mean / static_cast<double>(ra.samples.size()) * 32768.0 == doctest::Approx(0.3).epsilon(0.1));
+}
+
+TEST_CASE("meter: a level holds for one buffer, then falls 36 dB a second to the floor") {
+    audacity::LevelState level;
+    audacity::maybeBumpUp(level, 1.0f, 0.01f);
+    CHECK(level.db == doctest::Approx(0.0f));
+    audacity::decay(level, 0.01f); // held
+    CHECK(level.db == doctest::Approx(0.0f));
+    audacity::decay(level, 0.5f);
+    CHECK(level.db == doctest::Approx(-18.0f));
+    audacity::maybeBumpUp(level, 0.01f, 0.01f); // -40 dB does not lower a higher reading
+    CHECK(level.db == doctest::Approx(-18.0f));
+    audacity::decay(level, 10.0f);
+    CHECK(level.db == doctest::Approx(audacity::leastDb));
+}
+
+TEST_CASE("meter: the accumulator keeps the loudest block until it is read") {
+    dsptb::LevelAccumulator acc;
+    const float loud[4] = {0.0f, -0.8f, 0.8f, 0.0f}, quiet[4] = {0.1f, 0.1f, 0.1f, 0.1f};
+    acc.add(loud, quiet, 4);
+    acc.add(quiet, quiet, 4);
+    const dsptb::LevelReading r = acc.take();
+    CHECK(r.peak[0] == doctest::Approx(0.8f));
+    CHECK(r.peak[1] == doctest::Approx(0.1f));
+    CHECK(r.rms[0] == doctest::Approx(std::sqrt(0.32f)));
+    CHECK(acc.take().peak[0] == 0.0f);
 }

@@ -21,6 +21,7 @@ AudioSession::~AudioSession() {
 
 bool AudioSession::openStream(AudioConfig config, std::string& error) {
     config.capture = wantCapture_;
+    resolveDevices(config);
     if (!engine_.open(config, error))
         return false;
     if (!engine_.start(error)) {
@@ -29,6 +30,23 @@ bool AudioSession::openStream(AudioConfig config, std::string& error) {
     }
     config_ = config;
     return true;
+}
+
+void AudioSession::resolveDevices(AudioConfig& config) {
+    const bool wasapi =
+        config.backend == BackendKind::WasapiShared || config.backend == BackendKind::WasapiExclusive;
+    if (!wasapi || (config.inputDeviceId.empty() && config.outputDeviceId.empty()))
+        return;
+    std::vector<DeviceInfo> devices;
+    std::string ignored;
+    if (!enumerateDevices(config.backend, devices, ignored))
+        return;
+    if (resolveSavedDevice(devices, true, config.inputDeviceId, config.inputDeviceName) ==
+        DeviceMatch::FoundByName)
+        spdlog::info("Audio: found the saved input device '{}' again by name", config.inputDeviceName);
+    if (resolveSavedDevice(devices, false, config.outputDeviceId, config.outputDeviceName) ==
+        DeviceMatch::FoundByName)
+        spdlog::info("Audio: found the saved output device '{}' again by name", config.outputDeviceName);
 }
 
 bool AudioSession::applyConfig(AudioConfig config, std::string& error) {
@@ -65,6 +83,8 @@ void AudioSession::retryStream(std::vector<AudioMessage>& messages) {
     if (!ok && (!config.inputDeviceId.empty() || !config.outputDeviceId.empty())) {
         config.inputDeviceId.clear(); // fall back to the system default device
         config.outputDeviceId.clear();
+        config.inputDeviceName.clear();
+        config.outputDeviceName.clear();
         ok = openStream(config, error);
     }
     if (ok) {
@@ -77,28 +97,42 @@ void AudioSession::retryStream(std::vector<AudioMessage>& messages) {
     }
 }
 
+bool AudioSession::setCapture(bool capture, std::string& error) {
+    if (capture == wantCapture_ && (!capture || engine_.captureActive()))
+        return true;
+    wantCapture_ = capture;
+    if (!engine_.isOpen())
+        return true;
+    // Pause the file first so nothing is cut abruptly by the reopen, then reopen with/without capture.
+    engine_.pause();
+    engine_.close();
+    if (openStream(config_, error))
+        return true;
+    wantCapture_ = false;
+    metering_ = false; // or the next source change would try the failing microphone again
+    std::string ignored;
+    if (!openStream(config_, ignored))
+        lost_ = true;
+    return false;
+}
+
 bool AudioSession::setSource(SourceKind source, std::string& error) {
-    const bool needCapture = source == SourceKind::Mic;
-    if (needCapture != wantCapture_ || (needCapture && !engine_.captureActive())) {
-        wantCapture_ = needCapture;
-        if (engine_.isOpen()) {
-            // Pause the file first so nothing is cut abruptly by the reopen, then reopen with/without
-            // capture.
-            engine_.pause();
-            engine_.close();
-            if (!openStream(config_, error)) {
-                wantCapture_ = false;
-                std::string ignored;
-                if (!openStream(config_, ignored))
-                    lost_ = true;
-                return false;
-            }
-        }
-    }
+    if (!setCapture(source == SourceKind::Mic || metering_, error))
+        return false;
     engine_.setSource(source);
     if (source == SourceKind::Mic)
         engine_.pause(); // the transport belongs to the file source
     return true;
+}
+
+bool AudioSession::setInputMetering(bool on, std::string& error) {
+    const bool wasPlaying = engine_.playing();
+    const bool ok = setCapture(on || engine_.source() == SourceKind::Mic, error);
+    if (ok)
+        metering_ = on;
+    if (wasPlaying)
+        engine_.play(); // watching the level must not stop the music
+    return ok;
 }
 
 // ----------------------------------------------------------------------------------------------------------

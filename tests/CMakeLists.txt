@@ -15,7 +15,7 @@ add_executable(dsptb_tests
   integration/test_sessions.cpp
   integration/test_asio.cpp
   integration/test_gpu_loader.cpp)
-target_link_libraries(dsptb_tests PRIVATE dsptb_core dsptb::dsp_common doctest::doctest miniz::miniz dsptb_warnings)
+target_link_libraries(dsptb_tests PRIVATE dsptb_core dsptb_audacity dsptb::dsp_common doctest::doctest miniz::miniz dsptb_warnings)
 # test_cli.cpp runs the real CLI executable.
 add_dependencies(dsptb_tests dsptb-cli gain spectrogram levelmeter spatializer dsptb_test_faulty dsptb_test_allocating
   dsptb_test_probe dsptb_test_abi_mismatch dsptb_test_gpu_gated dsptb_test_gpu_future_abi

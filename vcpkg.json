@@ -14,6 +14,7 @@
     "cli11",
     "doctest",
     "pffft",
-    "libebur128"
+    "libebur128",
+    "soxr"
   ]
 }

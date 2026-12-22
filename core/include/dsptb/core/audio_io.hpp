@@ -15,7 +15,8 @@ bool parseWavFormat(const std::string& name, WavFormat& out); // "f32", "s24", "
 // Reads WAV, FLAC or MP3 at the file's own channel count and sample rate (no conversion).
 bool readPcm(const std::filesystem::path& file, PcmAudio& out, std::string& error);
 
-// Writes a WAV file. S16 optionally gets TPDF dither (deterministic: fixed seed), S24 and F32 never do.
+// Writes a WAV file. S16 optionally gets noise-shaped dither (deterministic: fixed seed), S24 and F32 never
+// do.
 bool writeWav(const std::filesystem::path& file, const PcmAudio& audio, WavFormat format, std::string& error,
               bool dither = false);
 

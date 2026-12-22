@@ -1,0 +1,7 @@
+Parts of the source in third_party/audacity/ are copied from Audacity
+(https://github.com/audacity/audacity, commit be52ddb01954).
+
+Audacity(R) is copyright (c) 1999-2026 Audacity Team and contributors. The copied files are licensed under the
+GNU General Public License, version 2 or later, and are used here under version 3 (see LICENSE). Each file keeps
+its original notice and states what was changed. Audacity is a registered trademark of its owners; DSP Toolbox
+is not affiliated with or endorsed by the Audacity Team.

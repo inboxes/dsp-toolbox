@@ -29,6 +29,7 @@ public:
     static bool enumerate(std::vector<DeviceInfo>& out, std::string& error);
 
 private:
+    bool openDevices(const AudioConfig& config, IAudioCallback* callback, bool split, std::string& error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     IAudioCallback* callback_ = nullptr;

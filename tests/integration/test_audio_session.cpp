@@ -177,3 +177,49 @@ TEST_CASE("session: a configuration that cannot be opened restores the previous 
     CHECK(s.engine().isRunning());
     CHECK_FALSE(s.deviceLost());
 }
+
+TEST_CASE("session: watching the input level keeps the file playing") {
+    AudioSession s;
+    Clock clock;
+    std::string err;
+    REQUIRE(s.applyConfig(nullConfig(), err));
+    s.openFile(makeWav("meter.wav", 5.0));
+    waitForLoad(s, clock);
+    s.engine().play();
+    clock.sleep(0.2);
+    const double before = s.positionSeconds();
+
+    REQUIRE(s.setInputMetering(true, err));
+    CHECK(s.inputMetering());
+    CHECK(s.engine().captureActive());
+    CHECK(s.source() == SourceKind::File);
+    CHECK(s.engine().playing());
+    clock.sleep(0.2);
+    CHECK(s.positionSeconds() > before);
+
+    REQUIRE(s.setSource(SourceKind::Mic, err));
+    REQUIRE(s.setSource(SourceKind::File, err));
+    CHECK(s.engine().captureActive()); // metering outlives a source change
+
+    REQUIRE(s.setInputMetering(false, err));
+    CHECK_FALSE(s.engine().captureActive());
+}
+
+TEST_CASE("session: skipping to the end while playing stops there, and Play starts over") {
+    AudioSession s;
+    Clock clock;
+    std::string err;
+    REQUIRE(s.applyConfig(nullConfig(), err));
+    s.openFile(makeWav("skip.wav", 5.0));
+    waitForLoad(s, clock);
+    s.engine().play();
+    clock.sleep(0.2);
+    s.seekSeconds(s.durationSeconds());
+    clock.sleep(0.2);
+    CHECK_FALSE(s.engine().playing());
+    CHECK(s.positionSeconds() == doctest::Approx(5.0));
+    s.engine().play();
+    clock.sleep(0.2);
+    CHECK(s.engine().playing());
+    CHECK(s.positionSeconds() < 1.0);
+}

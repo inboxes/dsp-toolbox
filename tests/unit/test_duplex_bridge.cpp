@@ -161,3 +161,52 @@ TEST_CASE("DuplexBridge: a huge backlog is trimmed back to the target instead of
     CHECK(bridge.overflowEvents() >= 1);
     CHECK(bridge.fillFrames() <= 512);
 }
+
+TEST_CASE("SincInterpolator: flat and clean up to 20 kHz between samples") {
+    dsptb::SincInterpolator sinc;
+    sinc.prepare(1.0);
+    for (const double freq : {100.0, 1000.0, 10000.0, 18000.0, 20000.0}) {
+        CAPTURE(freq);
+        const double w = 2.0 * kPi * freq / kRate;
+        std::vector<float> x(8192);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = static_cast<float>(0.5 * std::sin(w * static_cast<double>(i)));
+        double error = 0.0;
+        size_t count = 0;
+        for (double pos = 100.0; pos < 8000.0; pos += 1.00037, ++count) {
+            const auto n = static_cast<size_t>(pos);
+            const float y = sinc.at(x.data() + n - (dsptb::SincInterpolator::kTaps / 2 - 1),
+                                    pos - static_cast<double>(n));
+            error += std::pow(y - 0.5 * std::sin(w * pos), 2.0);
+        }
+        CHECK(10.0 * std::log10(error / static_cast<double>(count) / 0.125) < -70.0);
+    }
+}
+
+TEST_CASE("DuplexBridge: converts a 44.1 kHz microphone to a 48 kHz output without losses") {
+    DuplexBridge bridge;
+    bridge.prepare(8192, 128, 128, 48000, 6.0, 48, 44100);
+    std::vector<float> in(128 * 2), out(128 * 2), heard;
+    double tCap = 0.0, tPlay = 0.0;
+    uint64_t n = 0;
+    while (tPlay < 20.0) {
+        if (tCap <= tPlay) {
+            for (uint32_t i = 0; i < 128; ++i, ++n)
+                in[2 * i] = in[2 * i + 1] =
+                    static_cast<float>(0.5 * std::sin(2.0 * kPi * 1000.0 * static_cast<double>(n) / 44100.0));
+            bridge.pushCapture(in.data(), 128, static_cast<int64_t>(tCap * 1e9));
+            tCap += 128 / 44100.0;
+        } else {
+            bridge.pull(out.data(), 128, static_cast<int64_t>(tPlay * 1e9));
+            for (uint32_t i = 0; i < 128; ++i)
+                heard.push_back(out[2 * i]);
+            tPlay += 128 / 48000.0;
+        }
+    }
+    CHECK(bridge.underflows() == 0);
+    CHECK(bridge.overflowFrames() == 0);
+    int crossings = 0; // rising zero crossings in the last ten seconds give the pitch
+    for (size_t i = heard.size() - 480000; i < heard.size(); ++i)
+        crossings += heard[i - 1] < 0.0f && heard[i] >= 0.0f;
+    CHECK(std::abs(crossings - 10000) <= 3);
+}

@@ -160,26 +160,6 @@ void Engine::pushEvent(EngineEventType type, uint32_t value, uint64_t extra) noe
         eventsDropped_.fetch_add(1, std::memory_order_relaxed);
 }
 
-void Engine::pushTap(TapRing& tap, const float* l, const float* r, uint32_t n) noexcept {
-    constexpr uint32_t kSlice = 256;
-    float tmp[kSlice * 2];
-    for (uint32_t done = 0; done < n;) {
-        const uint32_t m = std::min(kSlice, n - done);
-        for (uint32_t i = 0; i < m; ++i) {
-            tmp[2 * i] = l[done + i];
-            tmp[2 * i + 1] = r[done + i];
-        }
-        // Whole blocks only, so the consumer never sees a split frame.
-        if (tap.ring.freeSpace() >= static_cast<size_t>(m) * 2) {
-            tap.ring.write(tmp, static_cast<size_t>(m) * 2);
-            tap.framesWritten.fetch_add(m, std::memory_order_relaxed);
-        } else {
-            tap.droppedFrames.fetch_add(m, std::memory_order_relaxed);
-        }
-        done += m;
-    }
-}
-
 void Engine::onAudio(const float* in, float* out, uint32_t frames) noexcept {
     rt::RtScope rtScope; // the debug allocation guard watches everything below
     const int64_t t0 = qpcNow();
@@ -252,6 +232,7 @@ void Engine::processChunk(const float* in, float* out, uint32_t n) noexcept {
             pl = std::max(pl, std::fabs(micL_[i]));
             pr = std::max(pr, std::fabs(micR_[i]));
         }
+        inputLevels_.add(micL_.data(), micR_.data(), n);
         const float micDecay = std::exp(-peakDecay_ * static_cast<float>(n));
         micPeakL_.store(std::max(pl, micPeakL_.load(std::memory_order_relaxed) * micDecay),
                         std::memory_order_relaxed);
@@ -299,7 +280,11 @@ void Engine::processChunk(const float* in, float* out, uint32_t n) noexcept {
             atEnd_ = false;
             seekPending_ = false;
             didSeek = true;
-            wantPlay = playRequested && curFile_ != nullptr;
+            if (curFile_ && pos_ >= len) { // a seek to the very end finishes the file there
+                atEnd_ = true;
+                reachedEnd = playRequested;
+            }
+            wantPlay = playRequested && curFile_ != nullptr && !atEnd_;
             stepGate(wantPlay ? 1.0f : 0.0f);
         }
 
@@ -342,7 +327,7 @@ void Engine::processChunk(const float* in, float* out, uint32_t n) noexcept {
         const auto feedTaps = [&](const std::vector<TapRing*>& taps) noexcept {
             for (TapRing* tap : taps)
                 if (sourceActive || !tap->stopsWhenPaused)
-                    pushTap(*tap, busL_.data(), busR_.data(), n);
+                    tap->push(busL_.data(), busR_.data(), n);
         };
         feedTaps(chain->preTaps);
 
@@ -413,6 +398,13 @@ void Engine::processChunk(const float* in, float* out, uint32_t n) noexcept {
         peakL = std::max(peakL, std::fabs(l));
         peakR = std::max(peakR, std::fabs(r));
     }
+
+    // The meters read the bus buffers, reused here for the finished output.
+    for (uint32_t i = 0; i < n; ++i) {
+        busL_[i] = out[2 * i];
+        busR_[i] = out[2 * i + 1];
+    }
+    outputLevels_.add(busL_.data(), busR_.data(), n);
 
     const float decay = std::exp(-peakDecay_ * static_cast<float>(n));
     peakL_.store(std::max(peakL, peakL_.load(std::memory_order_relaxed) * decay), std::memory_order_relaxed);

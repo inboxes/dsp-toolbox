@@ -59,6 +59,25 @@ bool parseBackendKind(const std::string& name, BackendKind& out) {
     return false;
 }
 
+DeviceMatch resolveSavedDevice(const std::vector<DeviceInfo>& devices, bool input, std::string& id,
+                               std::string& name) {
+    if (id.empty()) {
+        name.clear();
+        return DeviceMatch::Unchanged;
+    }
+    for (const DeviceInfo& d : devices)
+        if (d.isInput == input && d.id == id) {
+            name = d.name;
+            return DeviceMatch::Unchanged;
+        }
+    for (const DeviceInfo& d : devices)
+        if (d.isInput == input && !name.empty() && d.name == name) {
+            id = d.id;
+            return DeviceMatch::FoundByName;
+        }
+    return DeviceMatch::Missing;
+}
+
 std::unique_ptr<IAudioBackend> createBackend(BackendKind kind) {
     if (kind == BackendKind::Null)
         return std::make_unique<NullBackend>();

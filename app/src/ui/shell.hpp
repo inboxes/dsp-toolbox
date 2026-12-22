@@ -3,7 +3,6 @@
 #include <dsptb/core/offline_run.hpp>
 #include <dsptb/core/worker_pool.hpp>
 
-#include <memory>
 #include <dsptb/core/audio_session.hpp>
 #include <dsptb/core/backend.hpp>
 #include <dsptb/core/logging.hpp>
@@ -11,7 +10,10 @@
 #include <dsptb/core/notifications.hpp>
 #include <dsptb/core/session_model.hpp>
 #include <dsptb/core/settings.hpp>
+#include <memory>
 
+#include <MeterBallistics.h>
+#include <dsptb/core/levels.hpp>
 #include <imgui.h>
 
 #include <cstdint>
@@ -43,6 +45,14 @@ struct ModuleUiState {
     std::unique_ptr<dsptb::WorkerPool> offlinePool;
 };
 
+// One toolbar meter: Audacity's level ballistics plus a peak marker and a clip light.
+struct MeterState {
+    audacity::LevelState peak[2], rms[2];
+    float held[2] = {audacity::leastDb, audacity::leastDb};
+    float holdAge[2] = {0.0f, 0.0f};
+    bool clipped = false;
+};
+
 // Everything the shell (dockspace, menus, panels, status bar, banners) needs for one frame.
 struct ShellContext {
     dsptb::Settings* settings = nullptr;
@@ -52,7 +62,7 @@ struct ShellContext {
     dsptb::ModuleRegistry* registry = nullptr;
     dsptb::SessionModel* model = nullptr;
     CanvasHost* canvas = nullptr;
-    SessionController* session = nullptr;         // sessions, export, recording (session_ui.hpp)
+    SessionController* session = nullptr;             // sessions, export, recording (session_ui.hpp)
     std::vector<std::filesystem::path> moduleFolders; // scanned at start and on Rescan
     ModuleUiState moduleUi;
 
@@ -81,6 +91,11 @@ struct ShellContext {
     dsptb::AudioConfig editConfig;
     bool editConfigInit = false;
 
+    // Toolbar.
+    MeterState inputMeter, outputMeter;
+    std::vector<dsptb::DeviceInfo> setupDevices; // listed when the Audio Setup menu opens
+    bool openAudioSetupRequested = false;
+
     // Transport waveform interaction: 0 none, 1 seeking, 2 dragging the loop start, 3 dragging the loop end.
     int waveformDrag = 0;
     double scrubSeconds = 0.0; // where the playhead is while the mouse is held down on the waveform
@@ -105,6 +120,10 @@ void requestUndock(ShellContext& ctx, const char* panelName);
 
 // Draws one complete frame of UI. Call between ImGui::NewFrame() and ImGui::Render().
 void drawShell(ShellContext& ctx);
+
+// Presses a toolbar button or menu entry by name (--test-action toolbar:<name>): pause, play, stop, record,
+// meter, setup, host:shared|exclusive, input:<id>, output:<id>.
+void toolbarAction(ShellContext& ctx, const std::string& action);
 
 // Copies the panel-open flags from/to Settings::panelsOpen.
 void loadPanelState(ShellContext& ctx, const dsptb::Settings& s);

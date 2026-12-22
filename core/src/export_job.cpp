@@ -73,7 +73,7 @@ void ExportJob::run() {
             pcm.samples[2 * i] = rendered.ch[0][i];
             pcm.samples[2 * i + 1] = rendered.ch[1][i];
         }
-        // 16-bit gets TPDF dither; the others never do.
+        // 16-bit gets noise-shaped dither; the others never do.
         ok = writeWav(part, pcm, options_.format, error, options_.format == WavFormat::S16);
         if (ok && cancel_.load()) { // cancelled while writing
             ok = false;

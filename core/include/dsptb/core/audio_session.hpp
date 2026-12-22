@@ -59,6 +59,9 @@ public:
     // mic).
     bool setSource(SourceKind source, std::string& error);
     SourceKind source() const { return engine_.source(); }
+    // Opens the microphone so its level can be watched, without making it the source.
+    bool setInputMetering(bool on, std::string& error);
+    bool inputMetering() const { return metering_; }
 
     // ---- housekeeping ----
     // Call every UI frame: finishes loads, frees retired objects, drains engine events (logging them),
@@ -70,6 +73,8 @@ public:
 
 private:
     bool openStream(AudioConfig config, std::string& error);
+    bool setCapture(bool capture, std::string& error);
+    void resolveDevices(AudioConfig& config);
     void finishLoad(std::vector<AudioMessage>& messages);
     void applyLoop();
     void reloadFileForNewRate();
@@ -80,6 +85,7 @@ private:
     AudioConfig config_;
     bool streamWanted_ = false;
     bool wantCapture_ = false;
+    bool metering_ = false;
 
     std::shared_ptr<LoadJob> job_;
     std::shared_ptr<const LoadedFile> file_;

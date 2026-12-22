@@ -1,5 +1,6 @@
 #pragma once
 
+#include <dsptb/core/sinc_interpolator.hpp>
 #include <dsptb/rt/spsc_ring.hpp>
 
 #include <algorithm>
@@ -15,9 +16,9 @@ namespace dsptb {
 //
 // Two clocks never agree exactly: even 20 ppm of difference makes a fixed-size buffer between them run dry
 // or overflow every few seconds, which is heard as a soft rhythmic click. The bridge therefore keeps the
-// buffer fill near a target by resampling the capture stream very slightly (linear interpolation, ratio
-// within
-// +-0.5 %, normally a few tens of ppm), so frames are never dropped or repeated.
+// buffer fill near a target by resampling the capture stream very slightly (windowed sinc, ratio within
+// +-0.5 %, normally a few tens of ppm), so frames are never dropped or repeated. The same resampler converts
+// the rate when the two devices run at different nominal rates.
 //
 // The fill it controls is continuous: ring contents plus the part of the next capture block that the capture
 // hardware has already accumulated (interpolated from push timestamps). Sampling only the ring would quantise
@@ -39,17 +40,21 @@ public:
     //    bursts with stalls of 5-10 ms; a cushion shorter than the stall runs dry and clicks. The observed
     //    peak decays slowly (about 10 s), so the latency starts generous (`initialGapMs`) and settles to what
     //    the hardware needs.
-    // capacityFrames bounds the worst-case backlog.
+    // capacityFrames bounds the worst-case backlog. Fill, blocks and target are counted in capture frames;
+    // captureRate 0 means the same rate as playback.
     void prepare(uint32_t capacityFrames, uint32_t captureBlock, uint32_t playbackBlock, uint32_t sampleRate,
-                 double initialGapMs = 8.0, uint32_t marginFrames = 48) {
+                 double initialGapMs = 8.0, uint32_t marginFrames = 48, uint32_t captureRate = 0) {
         ring_ = std::make_unique<rt::SpscRing<float>>(static_cast<size_t>(capacityFrames) * 2);
         capacityFrames_ = static_cast<uint32_t>(ring_->capacity() / 2);
-        sampleRate_ = sampleRate;
-        playbackBlock_ = playbackBlock;
+        sampleRate_ = captureRate ? captureRate : sampleRate;
+        baseRatio_ = static_cast<double>(sampleRate_) / sampleRate;
+        interpolator_.prepare(baseRatio_);
+        playbackBlock_ = static_cast<uint32_t>(std::ceil(playbackBlock * baseRatio_));
         marginFrames_ = marginFrames;
-        floorFrames_ = captureBlock + playbackBlock + marginFrames;
+        floorFrames_ = captureBlock + playbackBlock_ + marginFrames;
         resetCounters();
-        peakGapFrames_.store(static_cast<float>(initialGapMs * 1e-3 * sampleRate), std::memory_order_relaxed);
+        peakGapFrames_.store(static_cast<float>(initialGapMs * 1e-3 * sampleRate_),
+                             std::memory_order_relaxed);
         targetFrames_.store(computeTarget(), std::memory_order_relaxed);
     }
 
@@ -115,7 +120,7 @@ public:
 
         // Priming: wait until the buffer holds the target before the first frame is consumed.
         if (!primed_) {
-            if (avail < target || !loadFrame(frameA_) || !loadFrame(frameB_)) {
+            if (avail < target || avail < SincInterpolator::kTaps || !fillHistory()) {
                 std::fill_n(out, static_cast<size_t>(frames) * 2, 0.0f);
                 return;
             }
@@ -136,22 +141,20 @@ public:
         }
         fillEma_ += 0.02 * (level - fillEma_);
         const double error = fillEma_ - static_cast<double>(target);
-        ratio_ = 1.0 + std::clamp(error * kGain, -kMaxRatioOffset, kMaxRatioOffset);
-        ratioPpm_.store(static_cast<float>((ratio_ - 1.0) * 1e6), std::memory_order_relaxed);
+        const double offset = std::clamp(error * kGain, -kMaxRatioOffset, kMaxRatioOffset);
+        ratio_ = baseRatio_ * (1.0 + offset);
+        ratioPpm_.store(static_cast<float>(offset * 1e6), std::memory_order_relaxed);
         ratioAvgPpm_ +=
-            0.002 * ((ratio_ - 1.0) * 1e6 - ratioAvgPpm_); // about 1-2 s time constant at typical block sizes
+            0.002 * (offset * 1e6 - ratioAvgPpm_); // about 1-2 s time constant at typical block sizes
         ratioAvgPpmShared_.store(static_cast<float>(ratioAvgPpm_), std::memory_order_relaxed);
 
         for (uint32_t i = 0; i < frames; ++i) {
-            const float t = static_cast<float>(phase_);
-            out[2 * i] = frameA_[0] + (frameB_[0] - frameA_[0]) * t;
-            out[2 * i + 1] = frameA_[1] + (frameB_[1] - frameA_[1]) * t;
+            out[2 * i] = interpolator_.at(history_[0] + oldest_, phase_);
+            out[2 * i + 1] = interpolator_.at(history_[1] + oldest_, phase_);
             phase_ += ratio_;
             while (phase_ >= 1.0) {
                 phase_ -= 1.0;
-                frameA_[0] = frameB_[0];
-                frameA_[1] = frameB_[1];
-                if (!loadFrame(frameB_)) {
+                if (!loadFrame()) {
                     // Ran dry despite the controller (a long capture stall): output silence for the rest of
                     // the block and re-prime, instead of repeating the last sample.
                     underflows_.fetch_add(1, std::memory_order_relaxed);
@@ -224,12 +227,22 @@ private:
         return std::min(std::max(floorFrames_, byGap), capacityFrames_ / 2);
     }
 
-    bool loadFrame(float* frame) noexcept {
+    // Takes one frame from the ring into the history. Each sample is stored twice, kTaps apart, so the
+    // interpolator always reads one unbroken run starting at oldest_.
+    bool loadFrame() noexcept {
         float tmp[2];
         if (ring_->read(tmp, 2) != 2)
             return false;
-        frame[0] = tmp[0];
-        frame[1] = tmp[1];
+        for (int c = 0; c < 2; ++c)
+            history_[c][oldest_] = history_[c][oldest_ + SincInterpolator::kTaps] = tmp[c];
+        oldest_ = (oldest_ + 1) % SincInterpolator::kTaps;
+        return true;
+    }
+
+    bool fillHistory() noexcept {
+        for (int i = 0; i < SincInterpolator::kTaps; ++i)
+            if (!loadFrame())
+                return false;
         return true;
     }
 
@@ -259,8 +272,10 @@ private:
     double ratio_ = 1.0;
     double fillEma_ = 0.0;
     double ratioAvgPpm_ = 0.0;
-    float frameA_[2] = {0, 0};
-    float frameB_[2] = {0, 0};
+    double baseRatio_ = 1.0;
+    SincInterpolator interpolator_;
+    float history_[2][2 * SincInterpolator::kTaps] = {};
+    int oldest_ = 0;
 
     int64_t lastPullNs_ = 0;
     std::atomic<int64_t> maxPushGapNs_{0};
