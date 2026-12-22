@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 Write-Host 'Downloading the ASIO SDK from steinberg.net ...'
 Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $zip
 # Pinned like the Steam Audio download: a changed file must be reviewed (licence, API) before it is used.
-$expected = 'D5EBF0C20DD2C5F43771FD0C1418F4B361BF52434EE670097CFA6B3A335E2ECA' # ASIO SDK 2.3.4 (2025-10-15)
+$expected = 'EF5C3D2D6CE0EE83ADFD90DAD9FC1C77A7E0E82E46218312FF610919503D8DA6' # ASIO SDK 2.3.5 (2026-12-10)
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 Write-Host "SHA-256: $hash"
 if ($hash -ne $expected) {
