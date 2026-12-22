@@ -2,6 +2,7 @@
 
 #include <dsptb/core/analysis.hpp>
 #include <dsptb/core/audio_io.hpp>
+#include <dsptb/core/callback_rate.hpp>
 #include <dsptb/core/signal_gen.hpp>
 
 #include <cmath>
@@ -237,4 +238,15 @@ TEST_CASE("overview: min/max per column of the mono mix") {
     CHECK(o.framesPerColumn == 100);
     CHECK(o.maximum[0] == 0.25f);
     CHECK(o.minimum[9] == -0.5f);
+}
+
+TEST_CASE("callback rate: a stalled driver is flagged, start-up losses and short runs are not") {
+    using dsptb::callbacksFallShort;
+    CHECK(dsptb::expectedCallbacks(8.0, 48000, 480) == 800);
+    CHECK(callbacksFallShort(215, 8.0, 48000, 480));
+    CHECK(callbacksFallShort(639, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(640, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(764, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(0, 0.1, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(0, 1.0, 48000, 0));
 }

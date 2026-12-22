@@ -2,6 +2,7 @@
 #include "commands.hpp"
 
 #include <dsptb/core/analysis.hpp>
+#include <dsptb/core/callback_rate.hpp>
 #include <dsptb/core/engine.hpp>
 
 #include <nlohmann/json.hpp>
@@ -74,7 +75,8 @@ int runProbe(const ProbeOptions& o) {
     size_t run = 0;
     uint64_t zeroRuns = 0, zeroFrames = 0, frames = 0;
     std::vector<float> buf(8192);
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(o.milliseconds);
+    const auto begin = std::chrono::steady_clock::now();
+    const auto end = begin + std::chrono::milliseconds(o.milliseconds);
     std::vector<float> carry; // keeps frame alignment between reads
     while (std::chrono::steady_clock::now() < end) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -97,11 +99,17 @@ int runProbe(const ProbeOptions& o) {
         engine.collectGarbage();
     }
 
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     j["ok"] = true;
     j["sampleRate"] = engine.sampleRate();
     j["bufferFrames"] = engine.bufferFrames();
     j["latencyMs"] = engine.latencyMs();
     j["callbacks"] = engine.callbacks();
+    j["expectedCallbacks"] = expectedCallbacks(seconds, engine.sampleRate(), engine.bufferFrames());
+    if (callbacksFallShort(engine.callbacks(), seconds, engine.sampleRate(), engine.bufferFrames()))
+        j["warning"] =
+            "The driver delivered far fewer callbacks than expected, so audio is dropping out. Try a "
+            "larger buffer or another driver setting.";
     j["underruns"] = engine.underruns();
     j["dspLoadPercent"] = static_cast<double>(engine.dspLoad()) * 100.0;
     j["deviceLost"] = engine.deviceLost();
@@ -130,6 +138,11 @@ int runProbe(const ProbeOptions& o) {
             std::printf("microphone: %llu samples, peak %.1f dBFS, RMS %.1f dBFS\n",
                         static_cast<unsigned long long>(j["inputSamples"].get<uint64_t>()),
                         j["inputPeakDbfs"].get<double>(), j["inputRmsDbfs"].get<double>());
+        if (j.contains("warning"))
+            std::fprintf(stderr, "warning: %s (%llu callbacks, about %llu expected)\n",
+                         j["warning"].get<std::string>().c_str(),
+                         static_cast<unsigned long long>(j["callbacks"].get<uint64_t>()),
+                         static_cast<unsigned long long>(j["expectedCallbacks"].get<uint64_t>()));
     }
     return 0;
 }
