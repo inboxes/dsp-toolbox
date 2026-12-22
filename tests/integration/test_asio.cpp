@@ -3,6 +3,7 @@
 
 #include <dsptb/core/asio_buffer.hpp>
 #include <dsptb/core/backend.hpp>
+#include <dsptb/core/callback_rate.hpp>
 #include <dsptb/core/sample_convert.hpp>
 
 #include <algorithm>
@@ -174,4 +175,15 @@ TEST_CASE("asio: the buffer size follows the driver's range, granularity and pre
     // A nonsense range falls back to the preferred size.
     CHECK(pickAsioBufferSize(256, 0, 0, 512, -1) == 512);
     CHECK(pickAsioBufferSize(256, 2048, 64, 512, -1) == 512);
+}
+
+TEST_CASE("callback rate: a stalled driver is flagged, start-up losses and short runs are not") {
+    using dsptb::callbacksFallShort;
+    CHECK(dsptb::expectedCallbacks(8.0, 48000, 480) == 800);
+    CHECK(callbacksFallShort(215, 8.0, 48000, 480));
+    CHECK(callbacksFallShort(639, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(640, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(764, 8.0, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(0, 0.1, 48000, 480));
+    CHECK_FALSE(callbacksFallShort(0, 1.0, 48000, 0));
 }
