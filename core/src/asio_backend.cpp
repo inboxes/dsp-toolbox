@@ -67,6 +67,9 @@ std::vector<DriverEntry> listDrivers() {
     return out;
 }
 
+// The SDK's 32-bit integer: `long` up to ASIO SDK 2.3.4, int32_t from 2.3.5. ASIOBool is it under both.
+using AsioInt = ASIOBool;
+
 // ---- the driver's channel formats (conversion itself is in sample_convert.hpp) ----
 
 bool toWire(ASIOSampleType t, WireFormat& out) {
@@ -124,7 +127,7 @@ struct Stream {
 };
 std::atomic<Stream*> gStream{nullptr}; // set while a stream is open; read on the driver's threads
 
-void onBufferSwitch(long index, ASIOBool) {
+void onBufferSwitch(AsioInt index, ASIOBool) {
     Stream* s = gStream.load(std::memory_order_acquire);
     if (!s || !s->callback)
         return;
@@ -151,7 +154,7 @@ void onBufferSwitch(long index, ASIOBool) {
         s->driver->outputReady();
 }
 
-ASIOTime* onBufferSwitchTimeInfo(ASIOTime* t, long index, ASIOBool direct) {
+ASIOTime* onBufferSwitchTimeInfo(ASIOTime* t, AsioInt index, ASIOBool direct) {
     onBufferSwitch(index, direct);
     return t;
 }
@@ -165,7 +168,7 @@ void onSampleRateChanged(ASIOSampleRate rate) {
     }
 }
 
-long onAsioMessage(long selector, long value, void*, double*) {
+AsioInt onAsioMessage(AsioInt selector, AsioInt value, void*, double*) {
     switch (selector) {
     case kAsioSelectorSupported:
         switch (value) {
@@ -261,14 +264,14 @@ bool createDriver(Stream& s, const DriverEntry& entry, std::string& error) {
 
 // Channel counts, sample rate and buffer size. The rate is the configured one when the driver accepts it,
 // otherwise the one it runs at (the engine follows sampleRate()).
-bool negotiate(Stream& s, const AudioConfig& config, long& nIn, long& nOut, long (&range)[2],
+bool negotiate(Stream& s, const AudioConfig& config, AsioInt& nIn, AsioInt& nOut, AsioInt (&range)[2],
                std::string& error) {
     if (s.driver->getChannels(&nIn, &nOut) != ASE_OK || nOut < 1) {
         error = "The ASIO driver has no output channels.";
         return false;
     }
-    s.outChannels = static_cast<int>(std::min<long>(2, nOut));
-    s.inChannels = config.capture ? static_cast<int>(std::min<long>(2, nIn)) : 0;
+    s.outChannels = static_cast<int>(std::min<AsioInt>(2, nOut));
+    s.inChannels = config.capture ? static_cast<int>(std::min<AsioInt>(2, nIn)) : 0;
     if (config.capture && s.inChannels == 0) {
         error = "The ASIO driver has no input channels.";
         return false;
@@ -284,13 +287,13 @@ bool negotiate(Stream& s, const AudioConfig& config, long& nIn, long& nOut, long
     }
     s.sampleRate = static_cast<uint32_t>(rate + 0.5);
 
-    long preferred = 0, granularity = 0;
+    AsioInt preferred = 0, granularity = 0;
     if (s.driver->getBufferSize(&range[0], &range[1], &preferred, &granularity) != ASE_OK) {
         error = "The ASIO driver did not report its buffer sizes.";
         return false;
     }
-    const long size = pickAsioBufferSize(static_cast<long>(config.bufferFrames), range[0], range[1],
-                                         preferred, granularity);
+    const AsioInt size = pickAsioBufferSize(static_cast<AsioInt>(config.bufferFrames), range[0], range[1],
+                                            preferred, granularity);
     if (size <= 0) {
         error = "The ASIO driver reports an unusable buffer size.";
         return false;
@@ -300,8 +303,8 @@ bool negotiate(Stream& s, const AudioConfig& config, long& nIn, long& nOut, long
 }
 
 // Inputs first, then outputs; checks each channel's sample format. Returns the channel count, 0 on failure.
-long describeChannels(Stream& s, std::string& error) {
-    long count = 0;
+AsioInt describeChannels(Stream& s, std::string& error) {
+    AsioInt count = 0;
     for (int c = 0; c < s.inChannels; ++c, ++count) {
         s.infos[count].isInput = ASIOTrue;
         s.infos[count].channelNum = c;
@@ -310,7 +313,7 @@ long describeChannels(Stream& s, std::string& error) {
         s.infos[count].isInput = ASIOFalse;
         s.infos[count].channelNum = c;
     }
-    for (long i = 0; i < count; ++i) {
+    for (AsioInt i = 0; i < count; ++i) {
         ASIOChannelInfo ci{};
         ci.channel = s.infos[i].channelNum;
         ci.isInput = s.infos[i].isInput;
@@ -344,10 +347,10 @@ bool AsioBackend::openDriver(const AudioConfig& config, IAudioCallback* callback
     char driverName[64] = {};
     s.driver->getDriverName(driverName);
 
-    long nIn = 0, nOut = 0, range[2] = {0, 0};
+    AsioInt nIn = 0, nOut = 0, range[2] = {0, 0};
     if (!negotiate(s, config, nIn, nOut, range, error))
         return false;
-    const long count = describeChannels(s, error);
+    const AsioInt count = describeChannels(s, error);
     if (count == 0)
         return false;
 
@@ -356,19 +359,19 @@ bool AsioBackend::openDriver(const AudioConfig& config, IAudioCallback* callback
     s.callback = callback;
     s.lost = &lost_;
     gStream.store(&s, std::memory_order_release);
-    if (s.driver->createBuffers(s.infos, count, static_cast<long>(s.bufferSize), &gCallbacks) != ASE_OK) {
+    if (s.driver->createBuffers(s.infos, count, static_cast<AsioInt>(s.bufferSize), &gCallbacks) != ASE_OK) {
         error = "The ASIO driver refused to create its buffers (is another program using it?).";
         return false;
     }
     impl_->buffersCreated = true;
     s.outputReady = s.driver->outputReady() == ASE_OK;
 
-    long inLat = 0, outLat = 0;
+    AsioInt inLat = 0, outLat = 0;
     s.driver->getLatencies(&inLat, &outLat);
     sampleRate_ = s.sampleRate;
     bufferFrames_ = s.bufferSize;
-    latencyFrames_ =
-        static_cast<uint32_t>(std::max<long>(0, outLat) + (s.inChannels ? std::max<long>(0, inLat) : 0));
+    latencyFrames_ = static_cast<uint32_t>(std::max<AsioInt>(0, outLat) +
+                                           (s.inChannels ? std::max<AsioInt>(0, inLat) : 0));
     if (latencyFrames_ < bufferFrames_)
         latencyFrames_ = bufferFrames_; // a driver that reports 0 still buffers one block
 
